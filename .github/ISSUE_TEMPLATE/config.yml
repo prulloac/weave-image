@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Weave issues
+    url: https://github.com/prulloac/weave/issues/new/choose
+    about: This repository does not accept issues; report first-party defects and documentation errors in prulloac/weave.
