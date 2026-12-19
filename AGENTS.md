@@ -18,7 +18,7 @@ documents with OCR, EXIF, dimensions, title, description and keywords. Core stay
 
 ```text
 main.go            CLI, enrichment request/response, orchestration
-exif.go            JPEG/TIFF EXIF parser
+exif.go            JPEG/PNG/WebP EXIF parser
 process.go         bounded subprocess helper
 version.go         weave-ai discovery and semver check
 main_test.go       protocol, OCR, vision, EXIF and fallback tests
@@ -35,7 +35,7 @@ scripts/           verification, installers and release helpers
 4. **OCR precedence:** local OCR text wins over AI transcription.
 5. **Declared metadata wins:** AI fills only empty title/description and appends keywords.
 6. **No secrets:** errors and warnings never include image bytes, EXIF values or API keys.
-7. **Bounded input:** images are capped at 20 MiB and subprocess output at 10 MiB.
+7. **Bounded input:** blobs are capped at 32 MiB, AI vision at 20 MiB (larger images degrade to local metadata) and subprocess output at 10 MiB.
 8. **No database access:** the extension reads the source image and writes only its response.
 9. **User-level install:** installers never require sudo or administrator rights.
 
@@ -50,7 +50,7 @@ scripts/           verification, installers and release helpers
 
 - Tags use `vX.Y.Z`; release archives are built for six static targets.
 - Binary name is `weave-image`; Weave discovers it by the `weave-` prefix.
-- `requires` names `weave >= 0.8.0` and `weave-ai >= 0.8.0`.
+- `requires` names `weave >= 0.8.0`; `weave-ai >= 0.8.0` is checked at runtime with warnings.
 
 ## Documentation split
 

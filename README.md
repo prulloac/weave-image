@@ -43,11 +43,17 @@ weave show ~/photos photo.png --db ~/.weave/index.db --out photo.png
 
 - Supported media types: `image/jpeg`, `image/png`, `image/webp`, `image/gif`.
 - OCR uses Tesseract when it is installed; otherwise `weave-ai` transcribes.
-- EXIF and dimensions are always kept; EXIF is sent to the configured AI provider as context.
-- AI fills only empty title/description and appends keywords.
+- EXIF (JPEG APP1, PNG eXIf, WebP EXIF) and dimensions are always kept; EXIF is sent to the
+  configured AI provider as context.
+- AI fills only empty title/description and appends keywords; `custom_metadata` records provider,
+  model, source flags, confidence and timing.
 - Missing or old `weave-ai`, provider failures and malformed responses keep the local metadata and
-  add warnings; the image document is still stored.
-- `--ocr-lang` is configured with `WEAVE_IMAGE_OCR_LANG` (default `eng`).
+  add `MISSING_DEPENDENCY`/failure warnings; the image document is still stored.
+- Images above 20 MiB (up to the 32 MiB blob limit) skip AI with an `IMAGE_TOO_LARGE` warning and
+  keep local OCR, EXIF and dimensions.
+- OCR language is configured with `--ocr-lang <lang>` or `WEAVE_IMAGE_OCR_LANG` (default `eng`).
+- Declared media type, extension and magic bytes are cross-checked; a mismatch warns and uses the
+  detected type, while unsupported images fail with `UNSUPPORTED_IMAGE`.
 
 ## Privacy
 
@@ -68,12 +74,14 @@ that EXIF is sent to the provider. Errors never include image bytes or EXIF valu
   "name": "image",
   "asset_types": ["image/jpeg", "image/png", "image/webp", "image/gif"],
   "requires": [
-    {"name": "weave", "min_version": "0.8.0"},
-    {"name": "weave-ai", "min_version": "0.8.0"}
+    {"name": "weave", "min_version": "0.8.0"}
   ],
   "capabilities": ["vision", "ocr", "exif"]
 }
 ```
+
+`weave-ai >= 0.8.0` is an installer/runtime dependency, not a core selection requirement: the
+extension locates it at enrichment time and degrades to local metadata when it is missing or old.
 
 ### Enrichment response
 

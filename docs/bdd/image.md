@@ -14,14 +14,15 @@ Behavior cases for the `weave-image` subprocess.
 - **When** I run `weave-image --describe --json`
 - **Then** it returns `weave.extension/v1`
 - **And** `asset_types` contains JPEG, PNG, WebP and GIF
-- **And** `requires` names `weave >= 0.8.0` and `weave-ai >= 0.8.0`
+- **And** `requires` names `weave >= 0.8.0` only
+- **And** human output names `weave-ai >= 0.8.0` as the runtime vision dependency
 
 ### Scenario: Missing weave-ai still enriches locally
 
 - **Given** no `weave-ai` on disk
 - **When** an image is enriched
 - **Then** the response contains local OCR, EXIF and dimensions
-- **And** warnings name the missing `weave-ai`
+- **And** a `MISSING_DEPENDENCY` warning names the missing `weave-ai`
 - **And** the response is still valid
 
 ### Scenario: Old weave-ai is rejected
@@ -29,7 +30,7 @@ Behavior cases for the `weave-image` subprocess.
 - **Given** `weave-ai` reports `v0.7.9`
 - **When** an image is enriched
 - **Then** vision is skipped
-- **And** warnings name the required version
+- **And** a `MISSING_DEPENDENCY` warning names the required version
 
 ---
 
@@ -51,11 +52,34 @@ Behavior cases for the `weave-image` subprocess.
 
 ### Scenario: EXIF and dimensions
 
-- **Given** a JPEG with EXIF
+- **Given** a JPEG, PNG or WebP with EXIF
 - **When** the image is enriched
 - **Then** `attributes.exif` contains the normalized EXIF
 - **And** width and height are present
 - **And** the same EXIF is sent to `weave-ai`
+
+### Scenario: Images above 20 MiB skip vision with local metadata
+
+- **Given** an image larger than 20 MiB and at most 32 MiB
+- **When** the image is enriched
+- **Then** vision is skipped with an `IMAGE_TOO_LARGE` warning
+- **And** OCR, EXIF and dimensions remain in the response
+
+### Scenario: Magic mismatch warns and unsupported formats fail
+
+- **Given** a `.jpg` whose magic bytes identify PNG
+- **When** the image is enriched
+- **Then** a `MEDIA_TYPE_MISMATCH` warning is returned and the PNG bytes are processed
+- **Given** an unsupported `image/heic` input
+- **When** the image is enriched
+- **Then** the extension exits `1` with `UNSUPPORTED_IMAGE`
+
+### Scenario: OCR language flag and environment
+
+- **Given** a fake local OCR backend
+- **When** the image is enriched with `--ocr-lang fra`
+- **Then** Tesseract receives `-l fra`
+- **And** `WEAVE_IMAGE_OCR_LANG` is used when no flag is passed
 
 ---
 

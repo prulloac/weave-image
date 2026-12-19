@@ -24,6 +24,7 @@ const (
 	protocolVersion = "weave.extension/v1"
 	cliVersion      = "weave.cli/v1"
 	maxImageBytes   = 20 << 20
+	maxBlobBytes    = 32 << 20
 	maxInput        = 32 << 20
 	maxOutput       = 10 << 20
 )
@@ -72,20 +73,47 @@ func main() {
 }
 
 func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
-	if len(args) == 0 {
-		return enrichCommand(stdin, stdout, stderr)
+	ocrLang := ""
+	for index := 0; index < len(args); index++ {
+		arg := args[index]
+		switch {
+		case arg == "--ocr-lang":
+			if index+1 >= len(args) {
+				return fail(stderr, "--ocr-lang requires a value")
+			}
+			ocrLang = strings.TrimSpace(args[index+1])
+			index++
+		case strings.HasPrefix(arg, "--ocr-lang="):
+			ocrLang = strings.TrimSpace(strings.TrimPrefix(arg, "--ocr-lang="))
+		case arg == "--version" || arg == "-v" || arg == "version":
+			fmt.Fprintf(stdout, "weave-image %s (%s)\n", version, protocolVersion)
+			return 0
+		case arg == "--describe" || arg == "describe":
+			return describe(args[index+1:], stdout, stderr)
+		case arg == "enrich" || arg == "--enrich":
+		default:
+			return fail(stderr, "unknown command: "+arg)
+		}
 	}
-	switch args[0] {
-	case "--version", "-v", "version":
-		fmt.Fprintf(stdout, "weave-image %s (%s)\n", version, protocolVersion)
-		return 0
-	case "--describe", "describe":
-		return describe(args[1:], stdout, stderr)
-	case "enrich", "--enrich":
-		return enrichCommand(stdin, stdout, stderr)
-	default:
-		return fail(stderr, "unknown command: "+args[0])
+	if !validOCRLanguage(ocrLang) {
+		return fail(stderr, "invalid --ocr-lang value")
 	}
+	return enrichCommand(ocrLang, stdin, stdout, stderr)
+}
+
+func validOCRLanguage(value string) bool {
+	if value == "" {
+		return true
+	}
+	for _, character := range value {
+		switch {
+		case character >= 'a' && character <= 'z', character >= 'A' && character <= 'Z',
+			character >= '0' && character <= '9', character == '_', character == '+', character == '-':
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 func describe(args []string, stdout, stderr io.Writer) int {
@@ -95,7 +123,6 @@ func describe(args []string, stdout, stderr io.Writer) int {
 		AssetTypes: []string{"image/jpeg", "image/png", "image/webp", "image/gif"},
 		Requires: []requirement{
 			{Name: "weave", MinVersion: "0.8.0"},
-			{Name: "weave-ai", MinVersion: "0.8.0"},
 		},
 		Capabilities: []string{"vision", "ocr", "exif"},
 	}
@@ -107,14 +134,15 @@ func describe(args []string, stdout, stderr io.Writer) int {
 			return 0
 		}
 	}
-	fmt.Fprintf(stdout, "name: image\nasset_types: %s\nrequires: weave >= 0.8.0, weave-ai >= 0.8.0\n",
+	fmt.Fprintf(stdout, "name: image\nasset_types: %s\nrequires: weave >= 0.8.0\n",
 		strings.Join(value.AssetTypes, ", "))
+	fmt.Fprintln(stdout, "vision: weave-ai >= 0.8.0 (provider configured in weave-ai)")
 	fmt.Fprintln(stdout, "capabilities: vision, ocr, exif")
 	fmt.Fprintln(stdout, "note: EXIF is sent to the configured AI provider")
 	return 0
 }
 
-func enrichCommand(stdin io.Reader, stdout, stderr io.Writer) int {
+func enrichCommand(ocrLang string, stdin io.Reader, stdout, stderr io.Writer) int {
 	data, err := io.ReadAll(io.LimitReader(stdin, maxInput+1))
 	if err != nil || len(data) > maxInput {
 		return fail(stderr, "invalid input")
@@ -123,7 +151,7 @@ func enrichCommand(stdin io.Reader, stdout, stderr io.Writer) int {
 	if err := json.Unmarshal(data, &request); err != nil {
 		return fail(stderr, "invalid enrichment request")
 	}
-	result, err := enrich(context.Background(), request)
+	result, err := enrich(context.Background(), request, ocrLang)
 	if err != nil {
 		return fail(stderr, err.Error())
 	}
@@ -133,7 +161,8 @@ func enrichCommand(stdin io.Reader, stdout, stderr io.Writer) int {
 	return 0
 }
 
-func enrich(ctx context.Context, request enrichmentRequest) (enrichmentResponse, error) {
+func enrich(ctx context.Context, request enrichmentRequest, ocrLang string) (enrichmentResponse, error) {
+	started := time.Now()
 	path, err := imagePath(request)
 	if err != nil {
 		return enrichmentResponse{}, err
@@ -142,27 +171,30 @@ func enrich(ctx context.Context, request enrichmentRequest) (enrichmentResponse,
 	if err != nil {
 		return enrichmentResponse{}, fmt.Errorf("cannot read image")
 	}
-	if info.Size() > maxImageBytes {
-		return enrichmentResponse{}, fmt.Errorf("image too large")
+	if info.Size() > maxBlobBytes {
+		return enrichmentResponse{}, fmt.Errorf("image exceeds %d bytes", maxBlobBytes)
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return enrichmentResponse{}, fmt.Errorf("cannot read image")
 	}
-	mediaType := request.MediaType
-	if mediaType == "" {
-		mediaType = detectMediaType(path, data)
+	mediaType, warnings, isImage, err := resolveImageMediaType(path, data, request.MediaType)
+	if err != nil {
+		return enrichmentResponse{}, err
 	}
-	if !strings.HasPrefix(mediaType, "image/") {
+	if !isImage {
 		return enrichmentResponse{V: cliVersion}, nil
 	}
 	dimensions, exif := localMetadata(path, data, mediaType)
-	ocrText, warning := runOCR(ctx, path)
-	warnings := make([]string, 0)
+	ocrStarted := time.Now()
+	ocrText, warning := runOCR(ctx, path, ocrLang)
+	ocrElapsed := time.Since(ocrStarted)
 	if warning != "" {
 		warnings = append(warnings, warning)
 	}
+	visionStarted := time.Now()
 	vision, visionWarning := callVision(ctx, request, path, mediaType, data, ocrText, exif)
+	visionElapsed := time.Since(visionStarted)
 	if visionWarning != "" {
 		warnings = append(warnings, visionWarning)
 	}
@@ -191,7 +223,37 @@ func enrich(ctx context.Context, request enrichmentRequest) (enrichmentResponse,
 		metadata["text"] = text
 		metadata["text_source"] = textSource
 	}
-	custom := map[string]any{"source": textSource, "vision": len(vision.Keywords) > 0 || vision.Title != ""}
+	hasOCR := strings.TrimSpace(ocrText) != ""
+	hasVision := vision.Title != "" || vision.Description != "" || strings.TrimSpace(vision.Text) != "" || len(vision.Keywords) > 0
+	source := textSource
+	switch {
+	case hasOCR && hasVision:
+		source = "mixed"
+	case source == "" && hasVision:
+		source = "vision"
+	case source == "" && hasOCR:
+		source = "ocr"
+	}
+	custom := map[string]any{
+		"source":   source,
+		"vision":   hasVision,
+		"ocr":      hasOCR,
+		"provider": vision.Provider,
+		"timing": map[string]any{
+			"ocr_ms":    ocrElapsed.Milliseconds(),
+			"vision_ms": visionElapsed.Milliseconds(),
+			"total_ms":  time.Since(started).Milliseconds(),
+		},
+	}
+	if custom["provider"] == "" && hasVision {
+		custom["provider"] = "weave-ai"
+	}
+	if vision.Model != "" {
+		custom["model"] = vision.Model
+	}
+	if vision.Confidence != nil {
+		custom["confidence"] = *vision.Confidence
+	}
 	return enrichmentResponse{
 		V:                       cliVersion,
 		InferredTitle:           vision.Title,
@@ -233,14 +295,54 @@ func localMetadata(path string, data []byte, mediaType string) (imageDimensions,
 		}
 		file.Close()
 	}
-	var exif map[string]any
-	if mediaType == "image/jpeg" {
-		exif = parseJPEGExif(data)
-	}
-	return dimensions, exif
+	return dimensions, parseImageExif(data, mediaType)
 }
 
-func detectMediaType(path string, data []byte) string {
+func resolveImageMediaType(path string, data []byte, declared string) (string, []string, bool, error) {
+	declared = strings.ToLower(strings.TrimSpace(declared))
+	extensionType := extensionMediaType(path)
+	magicType := magicMediaType(data)
+	supported := func(value string) bool {
+		switch value {
+		case "image/jpeg", "image/png", "image/webp", "image/gif":
+			return true
+		default:
+			return false
+		}
+	}
+	if declared != "" && strings.HasPrefix(declared, "image/") && !supported(declared) {
+		return "", nil, true, fmt.Errorf("UNSUPPORTED_IMAGE: %s", declared)
+	}
+	if declared != "" && !strings.HasPrefix(declared, "image/") {
+		return declared, nil, false, nil
+	}
+	baseline := declared
+	if baseline == "" {
+		baseline = extensionType
+	}
+	if magicType != "" {
+		if !supported(magicType) {
+			return "", nil, true, fmt.Errorf("UNSUPPORTED_IMAGE: %s", magicType)
+		}
+		var warnings []string
+		if baseline != "" && baseline != magicType {
+			warnings = append(warnings, fmt.Sprintf("MEDIA_TYPE_MISMATCH: %s bytes identify %s", baseline, magicType))
+		}
+		return magicType, warnings, true, nil
+	}
+	if baseline != "" {
+		if strings.HasPrefix(baseline, "image/") {
+			if !supported(baseline) {
+				return "", nil, true, fmt.Errorf("UNSUPPORTED_IMAGE: %s", baseline)
+			}
+			return "", nil, true, fmt.Errorf("UNSUPPORTED_IMAGE: unrecognized %s bytes", baseline)
+		}
+		return baseline, nil, false, nil
+	}
+	return "application/octet-stream", nil, false, nil
+}
+
+func extensionMediaType(path string) string {
 	switch strings.ToLower(filepath.Ext(path)) {
 	case ".jpg", ".jpeg":
 		return "image/jpeg"
@@ -251,20 +353,37 @@ func detectMediaType(path string, data []byte) string {
 	case ".webp":
 		return "image/webp"
 	}
-	if len(data) >= 4 && string(data[:4]) == "\x89PNG" {
-		return "image/png"
-	}
-	return "application/octet-stream"
+	return ""
 }
 
-func runOCR(ctx context.Context, path string) (string, string) {
+func magicMediaType(data []byte) string {
+	switch {
+	case len(data) >= 3 && data[0] == 0xFF && data[1] == 0xD8 && data[2] == 0xFF:
+		return "image/jpeg"
+	case len(data) >= 8 && string(data[:8]) == "\x89PNG\r\n\x1a\n":
+		return "image/png"
+	case len(data) >= 6 && (string(data[:6]) == "GIF87a" || string(data[:6]) == "GIF89a"):
+		return "image/gif"
+	case len(data) >= 12 && string(data[:4]) == "RIFF" && string(data[8:12]) == "WEBP":
+		return "image/webp"
+	}
+	return ""
+}
+
+func runOCR(ctx context.Context, path, ocrLang string) (string, string) {
 	binary, err := lookPath("tesseract")
 	if err != nil {
 		return "", ""
 	}
-	language := os.Getenv("WEAVE_IMAGE_OCR_LANG")
+	language := strings.TrimSpace(ocrLang)
+	if language == "" {
+		language = strings.TrimSpace(os.Getenv("WEAVE_IMAGE_OCR_LANG"))
+	}
 	if language == "" {
 		language = "eng"
+	}
+	if !validOCRLanguage(language) {
+		return "", "invalid OCR language; using eng"
 	}
 	runContext, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
@@ -286,6 +405,9 @@ func callVision(
 	ocrText string,
 	exif map[string]any,
 ) (visionResponse, string) {
+	if len(data) > maxImageBytes {
+		return visionResponse{}, fmt.Sprintf("IMAGE_TOO_LARGE: image exceeds %d bytes; vision skipped", maxImageBytes)
+	}
 	binary, warning := resolveWeaveAI(request.BundleRoot)
 	if binary == "" {
 		return visionResponse{}, warning
@@ -332,6 +454,9 @@ type visionResponse struct {
 	Description string   `json:"description"`
 	Text        string   `json:"text"`
 	Keywords    []string `json:"keywords"`
+	Provider    string   `json:"provider,omitempty"`
+	Model       string   `json:"model,omitempty"`
+	Confidence  *float64 `json:"confidence,omitempty"`
 }
 
 func fail(stderr io.Writer, message string) int {

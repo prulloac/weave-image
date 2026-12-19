@@ -14,6 +14,76 @@ type tiffEntry struct {
 	value  [4]byte
 }
 
+func parseImageExif(data []byte, mediaType string) map[string]any {
+	switch mediaType {
+	case "image/jpeg":
+		return parseJPEGExif(data)
+	case "image/png":
+		return parsePNGExif(data)
+	case "image/webp":
+		return parseWebPExif(data)
+	default:
+		return nil
+	}
+}
+
+func parsePNGExif(data []byte) map[string]any {
+	if len(data) < 8 || string(data[:8]) != "\x89PNG\r\n\x1a\n" {
+		return nil
+	}
+	offset := 8
+	for offset+12 <= len(data) {
+		length := int(binary.BigEndian.Uint32(data[offset : offset+4]))
+		if length < 0 || offset+12+length > len(data) {
+			return nil
+		}
+		chunkType := string(data[offset+4 : offset+8])
+		payload := data[offset+8 : offset+8+length]
+		if chunkType == "eXIf" {
+			payload = trimExifPrefix(payload)
+			if exif := parseTIFF(payload); len(exif) > 0 {
+				return exif
+			}
+		}
+		offset += 12 + length
+	}
+	return nil
+}
+
+func parseWebPExif(data []byte) map[string]any {
+	if len(data) < 12 || string(data[:4]) != "RIFF" || string(data[8:12]) != "WEBP" {
+		return nil
+	}
+	offset := 12
+	for offset+8 <= len(data) {
+		chunkType := string(data[offset : offset+4])
+		length := int(binary.LittleEndian.Uint32(data[offset+4 : offset+8]))
+		start := offset + 8
+		end := start + length
+		if length < 0 || end > len(data) {
+			return nil
+		}
+		if chunkType == "EXIF" {
+			payload := trimExifPrefix(data[start:end])
+			if exif := parseTIFF(payload); len(exif) > 0 {
+				return exif
+			}
+		}
+		offset = end
+		if length%2 == 1 {
+			offset++
+		}
+	}
+	return nil
+}
+
+func trimExifPrefix(data []byte) []byte {
+	if len(data) >= 6 && string(data[:6]) == "Exif\x00\x00" {
+		return data[6:]
+	}
+	return data
+}
+
 func parseJPEGExif(data []byte) map[string]any {
 	if len(data) < 4 || data[0] != 0xFF || data[1] != 0xD8 {
 		return nil

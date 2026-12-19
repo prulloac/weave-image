@@ -25,7 +25,7 @@ func resolveWeaveAI(bundleRoot string) (string, string) {
 	}
 	path, err := exec.LookPath("weave-ai")
 	if err != nil {
-		return "", "weave-ai not found; install weave-ai >= " + minimumAI
+		return "", "MISSING_DEPENDENCY: weave-ai not found; install weave-ai >= " + minimumAI
 	}
 	return path, ""
 }
@@ -35,7 +35,7 @@ func checkWeaveAIVersion(ctx context.Context, binary string) string {
 	defer cancel()
 	stdout, _, err := runProcess(runContext, binary, []string{"--version"}, nil)
 	if err != nil {
-		return "weave-ai version check failed; require >= " + minimumAI
+		return "MISSING_DEPENDENCY: weave-ai version check failed; require >= " + minimumAI
 	}
 	text := strings.TrimSpace(string(stdout))
 	if strings.Contains(text, "dev") {
@@ -43,7 +43,7 @@ func checkWeaveAIVersion(ctx context.Context, binary string) string {
 	}
 	match := versionPattern.FindStringSubmatch(text)
 	if len(match) != 4 {
-		return "weave-ai version is unrecognized; require >= " + minimumAI
+		return "MISSING_DEPENDENCY: weave-ai version is unrecognized; require >= " + minimumAI
 	}
 	major, _ := strconv.Atoi(match[1])
 	minor, _ := strconv.Atoi(match[2])
@@ -55,7 +55,7 @@ func checkWeaveAIVersion(ctx context.Context, binary string) string {
 			return ""
 		}
 		if actual[index] < required[index] {
-			return fmt.Sprintf("weave-ai %d.%d.%d is too old; require >= %s", major, minor, patch, minimumAI)
+			return fmt.Sprintf("MISSING_DEPENDENCY: weave-ai %d.%d.%d is too old; require >= %s", major, minor, patch, minimumAI)
 		}
 	}
 	return ""
