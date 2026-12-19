@@ -30,6 +30,9 @@ The installer:
 `--bin-dir <dir>` and `--no-modify-path` are supported. Environment equivalents:
 `WEAVE_IMAGE_VERSION`, `WEAVE_IMAGE_BIN_DIR`, `WEAVE_IMAGE_NO_MODIFY_PATH=1`, `WEAVE_IMAGE_NO_AI=1`.
 
+A bundle-local copy in `<bundle>/.weave/bin/` must be trusted first with
+`weave extensions trust image <bundle>`.
+
 ## Use
 
 ```sh
